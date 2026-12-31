@@ -1,0 +1,10 @@
+{
+  "name": "@sightline/board",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "node -e \"console.log('board static assets ready')\"",
+    "typecheck": "node -e \"console.log('board check ok')\""
+  }
+}

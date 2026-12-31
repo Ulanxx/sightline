@@ -1,0 +1,19 @@
+{
+  "name": "sightline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-noise multi-viewport visual QA instrument & MCP server for Coding Agents",
+  "license": "Apache-2.0",
+  "bin": {
+    "sightline": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@sightline/probe": "workspace:*",
+    "playwright-core": "^1.52.0"
+  }
+}

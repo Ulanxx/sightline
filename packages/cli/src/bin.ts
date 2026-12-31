@@ -1,0 +1,247 @@
+// Sightline CLI 入口：sightline <url> | sightline mcp | sightline open | sightline compare | sightline doctor
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ActionStep, AuditRun } from "@sightline/probe";
+import { resolveBrowserExecutable } from "./browser";
+import { compareRuns } from "./compare";
+import { buildStandaloneHtmlReport } from "./export-html";
+import { runMcpServer } from "./mcp";
+import { runAudit } from "./runner";
+import { startBoardServer } from "./server";
+import { defaultRunsDir, RunStore } from "./store";
+
+function printHelp(): void {
+  console.log(`Sightline v0.1.0 — Multi-viewport visual QA instrument & MCP server
+
+Usage:
+  sightline <url> [options]              Audit a localhost or web URL & open live board
+  sightline mcp [--out DIR]              Run stdio MCP server (for Codex / Claude Code / Cursor)
+  sightline open [runId] [--out DIR]     Open live board for latest or specific run
+  sightline compare <before> <after>     Compare two runs (fixed / remaining / regressions)
+  sightline doctor                       Verify local Chrome, cache dir & print MCP config
+
+Options:
+  --no-open            Run audit and exit without launching the local web board
+  --json               Print full structured JSON output to stdout
+  --export <file.html> Save a standalone offline HTML report with embedded screenshots
+  --out <dir>          Custom directory for saved runs (default: ~/.cache/sightline/runs)
+  --port <number>      Port for local board server (default: random free port on 127.0.0.1)
+  --steps <json|file>  Optional JSON array (or path to JSON file) of setup steps
+  -h, --help           Show help
+`);
+}
+
+function openBrowser(url: string): void {
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+  child.unref();
+}
+
+function parseStepsArg(raw: string | undefined): ActionStep[] | undefined {
+  if (!raw) return undefined;
+  const content = existsSync(raw) ? readFileSync(raw, "utf8") : raw;
+  const parsed = JSON.parse(content);
+  if (!Array.isArray(parsed)) throw new Error("--steps 必须是 JSON 数组");
+  return parsed as ActionStep[];
+}
+
+function printSummary(run: AuditRun, boardUrl?: string): void {
+  const reset = "\x1b[0m";
+  const red = "\x1b[31m";
+  const yellow = "\x1b[33m";
+  const green = "\x1b[32m";
+  const dim = "\x1b[2m";
+  const bold = "\x1b[1m";
+
+  console.log(`\n${bold}SIGHTLINE${reset}  ${run.url}  ${dim}(${run.runId} · ${(run.durationMs / 1000).toFixed(2)}s)${reset}`);
+  for (const vp of run.viewports) {
+    const tag =
+      vp.status === "single-theme"
+        ? `${dim}single-theme (deduped)${reset}`
+        : vp.status === "error"
+          ? `${red}error: ${vp.errorMessage}${reset}`
+          : vp.findingCount === 0
+            ? `${green}0 issues${reset}`
+            : `${vp.criticalCount ? red : yellow}${vp.findingCount} issue(s)${reset} ${dim}(${vp.criticalCount} critical, ${vp.warningCount} warning)${reset}`;
+    const darkNote = vp.darkActivation && vp.darkActivation !== "media" ? ` ${dim}[${vp.darkActivation}]${reset}` : "";
+    console.log(`  • ${vp.id.padEnd(15)} ${String(vp.width).padStart(4)}×${String(vp.height).padEnd(4)}  ${tag}${darkNote}`);
+  }
+
+  if (run.findings.length > 0) {
+    console.log("");
+    for (const f of run.findings.slice(0, 12)) {
+      const sev = f.severity === "critical" ? `${red}CRIT${reset}` : `${yellow}WARN${reset}`;
+      console.log(`  ${sev}  ${dim}[${f.viewport}]${reset} ${f.rule}  ${bold}${f.selector}${reset}`);
+      console.log(`        ${f.summary}`);
+    }
+    if (run.findings.length > 12) {
+      console.log(`  ${dim}...and ${run.findings.length - 12} more finding(s)${reset}`);
+    }
+  } else {
+    console.log(`\n  ${green}✓ All viewports clean — 0 visual defects detected.${reset}`);
+  }
+
+  if (run.comparedToPrevious) {
+    const d = run.comparedToPrevious;
+    const regTxt = d.regressionCount ? `${red}${d.regressionCount} regression(s)${reset}` : `${dim}0 regressions${reset}`;
+    console.log(
+      `\n  ${dim}Δ vs previous (${d.previousRunId}):${reset} ${green}${d.fixedCount} fixed${reset} · ${d.remainingCount} remaining · ${regTxt}`,
+    );
+  }
+
+  if (boardUrl) {
+    console.log(`\n  Board: ${boardUrl}`);
+    console.log(`  ${dim}Press Ctrl+C to stop local board server.${reset}\n`);
+  }
+}
+
+function runDoctor(outDir: string): void {
+  const store = new RunStore(outDir);
+  const runs = store.listRuns({ limit: 50 });
+  const binPath = fileURLToPath(import.meta.url);
+  const nodePath = process.execPath;
+  let browserStatus = "";
+  try {
+    browserStatus = `✓ ${resolveBrowserExecutable()}`;
+  } catch (err) {
+    browserStatus = `✗ ${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  console.log(`Sightline Doctor\n`);
+  console.log(`  Node:       ${process.version} (${nodePath})`);
+  console.log(`  Browser:    ${browserStatus}`);
+  console.log(`  Runs dir:   ${store.rootDir} (${runs.length} saved run(s))`);
+  console.log(`\nCodex (~/.codex/config.toml):\n`);
+  console.log(`[mcp_servers.sightline]`);
+  console.log(`command = ${JSON.stringify(nodePath)}`);
+  console.log(`args = [${JSON.stringify(binPath)}, "mcp"]`);
+  console.log(`\n  # or run: codex mcp add sightline -- ${nodePath} ${binPath} mcp`);
+  console.log(`\nAntigravity / Claude Code / Cursor (mcp_config.json):\n`);
+  console.log(
+    JSON.stringify(
+      {
+        mcpServers: {
+          sightline: {
+            command: nodePath,
+            args: [binPath, "mcp"],
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  if (argv.length === 0 || argv.includes("-h") || argv.includes("--help")) {
+    printHelp();
+    return;
+  }
+
+  let noOpen = false;
+  let asJson = false;
+  let exportPath: string | undefined;
+  let outDir = defaultRunsDir();
+  let port = 0;
+  let stepsRaw: string | undefined;
+  const positional: string[] = [];
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--no-open") noOpen = true;
+    else if (arg === "--json") asJson = true;
+    else if (arg === "--export") exportPath = argv[++i];
+    else if (arg === "--out") outDir = argv[++i] || outDir;
+    else if (arg === "--port") port = Number(argv[++i] || "0");
+    else if (arg === "--steps") stepsRaw = argv[++i];
+    else if (!arg.startsWith("-")) positional.push(arg);
+    else throw new Error(`未知选项：${arg}`);
+  }
+
+  const cmd = positional[0];
+  if (cmd === "doctor") {
+    runDoctor(outDir);
+    return;
+  }
+
+  const store = new RunStore(outDir);
+
+  if (cmd === "mcp") {
+    await runMcpServer(store);
+    return;
+  }
+
+  if (cmd === "compare") {
+    const before = store.loadRun(positional[1] || "");
+    const after = store.loadRun(positional[2] || "");
+    if (!before || !after) throw new Error("请提供有效的 beforeRunId 与 afterRunId");
+    const diff = compareRuns(before, after);
+    if (asJson) {
+      console.log(JSON.stringify(diff, null, 2));
+    } else {
+      console.log(
+        `Compare ${diff.beforeRunId} -> ${diff.afterRunId}: fixed=${diff.summary.fixedCount}, remaining=${diff.summary.remainingCount}, regressions=${diff.summary.regressionCount}`,
+      );
+    }
+    return;
+  }
+
+  if (cmd === "open") {
+    const targetId = positional[1] || store.listRuns({ limit: 1 })[0]?.runId;
+    const handle = await startBoardServer({ store, port });
+    const url = handle.boardUrl(targetId ? { runId: targetId } : undefined);
+    console.log(`Sightline Board: ${url}`);
+    if (!noOpen) openBrowser(url);
+    await new Promise(() => {});
+    return;
+  }
+
+  // 默认命令：sightline <url>（同时兼容 sightline audit <url>）
+  const targetUrl = cmd === "audit" ? positional[1] : cmd;
+  if (!targetUrl) throw new Error("请提供要扫描的目标 URL，例如 sightline http://localhost:3000");
+  const steps = parseStepsArg(stepsRaw);
+  const run = await runAudit({ url: targetUrl, steps, store });
+
+  if (exportPath) {
+    mkdirSync(dirname(exportPath), { recursive: true });
+    const html = buildStandaloneHtmlReport(run, store);
+    writeFileSync(exportPath, html, "utf8");
+    if (!asJson) console.log(`Exported offline HTML report -> ${exportPath}`);
+  }
+
+  if (asJson && noOpen) {
+    console.log(JSON.stringify(run, null, 2));
+    return;
+  }
+
+  if (noOpen) {
+    printSummary(run);
+    if (run.summary.critical > 0) process.exitCode = 1;
+    return;
+  }
+
+  const handle = await startBoardServer({ store, port });
+  const boardUrl = handle.boardUrl({ runId: run.runId });
+  if (asJson) {
+    console.log(JSON.stringify({ ...run, boardUrl }, null, 2));
+  } else {
+    printSummary(run, boardUrl);
+  }
+  openBrowser(boardUrl);
+
+  process.on("SIGINT", async () => {
+    await handle.close();
+    process.exit(0);
+  });
+  await new Promise(() => {});
+}
+
+main().catch((err) => {
+  console.error(`Sightline error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

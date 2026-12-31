@@ -1,0 +1,31 @@
+{
+  "name": "sightline-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sightline — Zero-noise multi-viewport visual QA instrument & MCP server for Coding Agents",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ulanxx/sightline.git"
+  },
+  "homepage": "https://github.com/Ulanxx/sightline#readme",
+  "bugs": {
+    "url": "https://github.com/Ulanxx/sightline/issues"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "demo": "node packages/cli/dist/bin.js",
+    "playground": "node scripts/demo-playground.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11",
+    "@types/node": "^22.20.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

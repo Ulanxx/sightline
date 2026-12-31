@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c0e13'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23f04c45' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23f04c45'/%3E%3C/svg%3E" />
+  <title>Sightline — Visual QA Instrument</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- 顶栏：URL 重扫、历史切换、视图模式、离线报告导出、中英切换 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="reticle" aria-hidden="true"></span>
+        <span>SIGHTLINE</span>
+      </div>
+
+      <form class="url-form" id="scanForm">
+        <input id="urlInput" type="text" spellcheck="false" autocomplete="off" placeholder="http://localhost:3000" aria-label="Target URL" />
+        <button class="btn btn-primary" type="submit" id="btnRescan">
+          <span class="spinner" id="scanSpinner" hidden></span>
+          <span id="btnRescanLabel">Rescan</span>
+        </button>
+      </form>
+
+      <div class="topbar-controls">
+        <select id="runSelect" class="select" aria-label="Audit Run"></select>
+
+        <div class="segmented" role="tablist" aria-label="View Mode">
+          <button type="button" role="tab" data-mode="grid" class="active" id="modeGrid">4-Up Grid</button>
+          <button type="button" role="tab" data-mode="focus" id="modeFocus">Inspect</button>
+          <button type="button" role="tab" data-mode="compare" id="modeCompare">Before / After</button>
+        </div>
+
+        <button type="button" class="btn btn-subtle" id="btnExportHtml" title="Export standalone offline HTML report">HTML</button>
+
+        <div class="segmented lang" role="group" aria-label="Language">
+          <button type="button" data-lang="en" class="active">EN</button>
+          <button type="button" data-lang="zh">中文</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 本机活跃开发端口快捷栏（仅探测到本机 dev server 时显示） -->
+    <div class="ports-strip" id="portsStrip" hidden></div>
+
+    <!-- 主体：左侧多视口舞台 + 右侧缺陷检查器 -->
+    <div class="main">
+      <section class="stage" id="stage">
+        <div class="stage-bar" id="stageBar" hidden></div>
+
+        <div class="stage-body" id="stageBody">
+          <div class="empty-state" id="emptyState">
+            <div class="empty-icon">⌖</div>
+            <h2 id="emptyTitle">Ready to inspect</h2>
+            <p id="emptyDesc">Enter any localhost or web URL above to run a zero-noise multi-viewport audit.</p>
+          </div>
+        </div>
+
+        <!-- 扫描进行中雷达遮罩 -->
+        <div class="scan-overlay" id="scanOverlay" hidden>
+          <div class="scan-card">
+            <span class="radar-ring" aria-hidden="true"></span>
+            <div>
+              <strong id="scanOverlayTitle">Auditing 4 viewports…</strong>
+              <p class="mono" id="scanOverlayUrl"></p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inspect 模式下底部坐标遥测 HUD -->
+        <div class="stage-hud mono" id="stageHud" hidden></div>
+      </section>
+
+      <aside class="inspector">
+        <div class="inspector-head">
+          <div>
+            <h2 id="inspectorTitle">Findings</h2>
+            <div class="meta-line mono" id="runMeta">—</div>
+          </div>
+          <button type="button" class="btn btn-subtle" id="btnCopyAll">Copy Fix Prompt</button>
+        </div>
+
+        <div class="filter-bar" id="filterBar"></div>
+        <div class="findings-list" id="findingsList"></div>
+        <footer class="inspector-foot mono" id="inspectorFoot">
+          <span>↑/↓ navigate</span>
+          <span>1·2·3 view</span>
+          <span>Esc grid</span>
+        </footer>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 局部红框裁剪图放大 Lightbox -->
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Finding Crop Preview">
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <div>
+          <strong id="lbTitle"></strong>
+          <div class="mono" id="lbSelector" style="font-size:11.5px;color:var(--blue);margin-top:2px"></div>
+        </div>
+        <button type="button" class="btn btn-subtle" id="btnCloseLb">✕</button>
+      </div>
+      <div class="lightbox-img-wrap">
+        <img id="lbImg" alt="Cropped defect screenshot" />
+      </div>
+      <div class="lightbox-foot">
+        <div class="finding-metrics" id="lbMetrics"></div>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn btn-subtle" id="btnLbInspect"></button>
+          <button type="button" class="btn btn-primary" id="btnLbCopy"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

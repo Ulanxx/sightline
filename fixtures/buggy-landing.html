@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseGrid — Vibe-Coded Demo Page</title>
+  <style>
+    :root {
+      --bg: #f8f9fb;
+      --card: #ffffff;
+      --ink: #111827;
+      --muted: #4b5563;
+      --border: #e5e7eb;
+      --accent: #1d4ed8;
+    }
+    /* 使用 [data-theme="dark"] 显式声明暗黑主题（验证两段安全暗黑探测 3B） */
+    [data-theme="dark"] {
+      --bg: #0f131b;
+      --card: #161b26;
+      --ink: #f3f4f6;
+      --muted: #9ca3af;
+      --border: #262e3f;
+      --accent: #3b82f6;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    }
+
+    header {
+      position: relative;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 18px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; }
+    nav { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; position: relative; }
+    @media (max-width: 520px) {
+      header { padding: 14px 16px; }
+      nav { gap: 8px; }
+      nav a { padding: 4px 4px; font-size: 14px; }
+      .btn { padding: 0 12px; }
+    }
+    nav a {
+      color: var(--ink);
+      text-decoration: none;
+      font-weight: 500;
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+    nav a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Bug 5 (Warning): 忘记焦点样式的导航链接 */
+    body.buggy #nav-docs:focus,
+    body.buggy #nav-docs:focus-visible {
+      outline: none;
+      box-shadow: none;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 40px;
+      padding: 0 18px;
+      border-radius: 9px;
+      font-weight: 600;
+      font-size: 14px;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); color: #ffffff; }
+    .btn-secondary {
+      background: var(--card);
+      color: var(--ink);
+      border-color: var(--border);
+    }
+
+    /* Bug 2 (Dark mode severe contrast break): 暗黑模式下忘记覆盖按钮文字颜色 */
+    [data-theme="dark"] body.buggy #btn-secondary-cta {
+      background: #161b26;
+      color: #202634;
+      border-color: #2c3547;
+    }
+
+    /* Bug 4 (Obscured control): 浮动角标误挡住右上角 Sign In 按钮中心 */
+    .promo-overlay {
+      display: none;
+    }
+    body.buggy .promo-overlay {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: absolute;
+      right: 16px;
+      top: 14px;
+      width: 96px;
+      height: 42px;
+      border-radius: 9px;
+      background: #111827;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      z-index: 20;
+    }
+
+    main {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 48px 24px 72px;
+    }
+    .hero {
+      max-width: 680px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: 40px;
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+    }
+    .lead { color: var(--muted); font-size: 17px; margin: 0 0 24px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+
+    /* Bug 3 (Clipped text in narrow viewport): 固定窄宽 + overflow hidden 裁切按钮文案 */
+    @media (max-width: 960px) {
+      body.buggy #btn-hero-trial {
+        width: 108px;
+        overflow: hidden;
+        white-space: nowrap;
+        justify-content: flex-start;
+      }
+    }
+
+    .section-title { margin: 56px 0 18px; font-size: 22px; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 720px) {
+      .cards { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; }
+
+    /* Bug 1 (Mobile horizontal overflow): 写死 470px 宽度撑爆 390px 手机屏 */
+    .pricing-strip {
+      margin-top: 28px;
+      padding: 18px 20px;
+      border-radius: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    body.buggy .pricing-strip {
+      min-width: 470px;
+      flex-wrap: nowrap;
+    }
+
+    .partners {
+      margin-top: 40px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .partners img { width: 32px; height: 32px; border-radius: 6px; object-fit: cover; }
+  </style>
+</head>
+<body class="buggy">
+  <header>
+    <div class="logo">PulseGrid</div>
+    <nav>
+      <a href="#features" id="nav-features">Features</a>
+      <a href="#pricing" id="nav-pricing">Pricing</a>
+      <a href="#docs" id="nav-docs">Docs</a>
+      <button type="button" class="btn btn-secondary" id="btn-signin">Sign In</button>
+    </nav>
+    <div class="promo-overlay" id="promo-badge">NEW v2</div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Deploy telemetry pipelines in 30 seconds.</h1>
+      <p class="lead">Built for small engineering teams shipping fast with coding agents. Zero YAML drift, real-time dashboards.</p>
+      <div class="cta-row">
+        <button type="button" class="btn btn-primary" id="btn-hero-trial">Start Free 14-Day Trial</button>
+        <button type="button" class="btn btn-secondary" id="btn-secondary-cta">Book Live Demo</button>
+      </div>
+    </section>
+
+    <h2 class="section-title" id="features">Built for speed</h2>
+    <div class="cards">
+      <article class="card">
+        <h3>Sub-second ingest</h3>
+        <p>Stream structured events from edge workers with predictable p99 latency.</p>
+      </article>
+      <article class="card">
+        <h3>Deterministic alerts</h3>
+        <p>Catch regressions immediately without noisy threshold tuning.</p>
+      </article>
+      <article class="card">
+        <h3>Local-first workflow</h3>
+        <p>Test dashboards locally before pushing changes to production.</p>
+      </article>
+    </div>
+
+    <div class="pricing-strip" id="pricing">
+      <div>
+        <strong>Team Plan — $39 / month</strong>
+        <div style="color: var(--muted); font-size: 13px;">Unlimited seats, 30-day retention, instant Slack alerts.</div>
+      </div>
+      <button type="button" class="btn btn-primary" id="btn-upgrade">Upgrade Now</button>
+    </div>
+
+    <div class="partners">
+      <span>Trusted by teams shipping daily</span>
+      <img id="partner-logo" alt="Partner mark" />
+    </div>
+  </main>
+
+  <script>
+    // 访问 ?fixed=1 时移除全部 5 个故意埋入的硬伤，用于验收零误报与 Before/After 对比滑块
+    const params = new URLSearchParams(window.location.search);
+    const img = document.getElementById("partner-logo");
+    if (params.get("fixed") === "1") {
+      document.body.classList.remove("buggy");
+      img.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Crect width='32' height='32' rx='6' fill='%231d4ed8'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E";
+    } else {
+      img.src = "/missing-partner-logo.png";
+    }
+  </script>
+</body>
+</html>
