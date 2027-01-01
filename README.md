@@ -1,5 +1,9 @@
 # Sightline
 
+[![Sightline CI](https://github.com/Ulanxx/sightline/actions/workflows/ci.yml/badge.svg)](https://github.com/Ulanxx/sightline/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-16a34a.svg)](package.json)
+
 [简体中文](README.zh-CN.md) · [Design Spec](docs/superpowers/specs/2026-12-31-visual-qa-radar-design.md) · [License](LICENSE)
 
 **Zero-noise, multi-viewport visual QA instrument & MCP server for Coding Agents (Codex, Antigravity, Claude Code, Cursor).**

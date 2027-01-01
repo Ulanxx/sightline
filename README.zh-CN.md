@@ -1,5 +1,9 @@
 # Sightline · 多视口视觉与交互验收仪
 
+[![Sightline CI](https://github.com/Ulanxx/sightline/actions/workflows/ci.yml/badge.svg)](https://github.com/Ulanxx/sightline/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-16a34a.svg)](package.json)
+
 [English](README.md) · [设计文档](docs/superpowers/specs/2026-12-31-visual-qa-radar-design.md) · [开源协议](LICENSE)
 
 **专为 Codex / Antigravity / Claude Code / Cursor 打造的零配置、低误报本地视觉验收仪与 MCP Server。**
