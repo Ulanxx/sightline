@@ -39,12 +39,31 @@ function getPositionType(el: Element): PositionType {
   return "normal";
 }
 
-function isSrOnly(style: CSSStyleDeclaration, rect: DOMRect): boolean {
+function isSrOnlyStyle(style: CSSStyleDeclaration, rect: DOMRect): boolean {
   if (rect.width <= 1 && rect.height <= 1 && (style.overflow === "hidden" || style.overflow === "clip")) {
     return true;
   }
-  if (style.clip === "rect(0px, 0px, 0px, 0px)" || style.clipPath === "inset(50%)") {
+  if (
+    style.clip === "rect(0px, 0px, 0px, 0px)" ||
+    style.clip === "rect(1px, 1px, 1px, 1px)" ||
+    /^inset\(\s*50%/i.test(style.clipPath || "")
+  ) {
     return true;
+  }
+  return false;
+}
+
+/** 判断元素自身或任一祖先是否处于无障碍视觉隐藏（sr-only）或 inert 状态 */
+function isHiddenBySrOrInert(el: Element, style: CSSStyleDeclaration, rect: DOMRect): boolean {
+  if (isSrOnlyStyle(style, rect)) return true;
+  if (el.hasAttribute("inert")) return true;
+  let cur = el.parentElement;
+  while (cur && cur !== document.documentElement && cur !== document.body) {
+    if (cur.hasAttribute("inert")) return true;
+    const st = getComputedStyle(cur);
+    const cr = cur.getBoundingClientRect();
+    if (isSrOnlyStyle(st, cr)) return true;
+    cur = cur.parentElement;
   }
   return false;
 }
@@ -108,7 +127,9 @@ function isVisible(el: Element): { visible: boolean; style: CSSStyleDeclaration;
     Number(style.opacity) < 0.05 ||
     rect.width < 1 ||
     rect.height < 1 ||
-    isSrOnly(style, rect)
+    rect.bottom + window.scrollY <= 0 ||
+    rect.right + window.scrollX <= 0 ||
+    isHiddenBySrOrInert(el, style, rect)
   ) {
     return { visible: false, style, rect, clippedRect: empty };
   }
@@ -160,7 +181,10 @@ function resolveEffectiveBackground(el: Element, scheme: ColorScheme): RgbaColor
     const backdrop = st.getPropertyValue("backdrop-filter") || st.getPropertyValue("-webkit-backdrop-filter");
     if (backdrop && backdrop !== "none") return null;
 
-    const bg = parseCssColor(st.backgroundColor);
+    const rawBg = (st.backgroundColor || "").trim().toLowerCase();
+    const bg = parseCssColor(rawBg);
+    // 防误报兜底：若遇到未来未知色彩函数（非透明但无法解析），主动跳过而非错当成透明继续向上穿透
+    if (!bg && rawBg && rawBg !== "transparent" && rawBg !== "rgba(0, 0, 0, 0)") return null;
     if (bg && bg.a > 0) {
       const opacity = Math.min(1, Math.max(0, Number(st.opacity) || 1));
       layers.push({ ...bg, a: bg.a * opacity });
@@ -289,11 +313,18 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
   const targetWidth =
     options.expectedWidth && options.expectedWidth > 0 ? Math.min(innerWidth, options.expectedWidth) : innerWidth;
   const innerHeight = window.innerHeight;
-  const scrollWidth = Math.max(
-    document.documentElement.scrollWidth,
-    document.body ? document.body.scrollWidth : 0,
-    innerWidth,
-  );
+  const htmlOvX = getComputedStyle(document.documentElement).overflowX;
+  const bodyOvX = document.body ? getComputedStyle(document.body).overflowX : "visible";
+  const rootClipsX = htmlOvX === "hidden" || htmlOvX === "clip";
+  const bodyClipsX = bodyOvX === "hidden" || bodyOvX === "clip";
+  // 若 html/body 已显式 overflow-x: clip/hidden，页面实际不可横向滚动，绝不把被裁掉的装饰性光晕计入横向溢出
+  const scrollWidth = rootClipsX
+    ? innerWidth
+    : Math.max(
+        document.documentElement.scrollWidth,
+        !bodyClipsX && document.body ? document.body.scrollWidth : 0,
+        innerWidth,
+      );
   const docHeight = Math.max(
     document.documentElement.scrollHeight,
     document.body ? document.body.scrollHeight : 0,
@@ -372,7 +403,9 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
 
     // 2B: 可交互元素超出左右视口边界（已被 horizontal-overflow 上报的同元素不再重复）
     if (el.matches(INTERACTIVE_SELECTOR) && !overflowEls.has(el) && !hasHorizontalScrollAncestor(el, targetWidth)) {
-      if (rect.right > targetWidth + 1 || rect.left < -1) {
+      // 完全停靠在视口外侧（如关闭态抽屉 position:fixed; left:-320px）跳过，仅抓部分越界或实际溢出
+      const isOffscreenDrawer = (rect.right <= 0 || rect.left >= targetWidth) && getPositionType(el) === "fixed";
+      if (!isOffscreenDrawer && (rect.right > targetWidth + 1 || rect.left < -1)) {
         // 同一个溢出的侧栏/列表容器里最多报 2 条代表元素，避免 10 条重复刷屏
         const parent = el.parentElement;
         if (parent) {
@@ -399,21 +432,38 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
       }
     }
 
-    // 2A: 隐藏溢出导致的文字/按钮裁切
+    // 2A: 隐藏溢出导致的文字/按钮裁切（排除纯图片/SVG 裁切画框，即不含任何文本的 <a>/<button>）
     const hidesX = style.overflowX === "hidden" || style.overflowX === "clip";
     const hidesY = style.overflowY === "hidden" || style.overflowY === "clip";
     if (!hidesX && !hidesY) continue;
-    if (!hasDirectVisibleText(el) && !el.matches("button, a, label")) continue;
-    if (el.getAttribute("aria-hidden") === "true") continue;
+    const hasOwnOrLabelText =
+      hasDirectVisibleText(el) || (el.matches("button, a, label") && (el.textContent || "").trim().length > 0);
+    if (!hasOwnOrLabelText) continue;
+    if (el.getAttribute("aria-hidden") === "true" || el.closest('[aria-hidden="true"]')) continue;
+    // 跳过显式 text-indent 负移替换文本（如经典 logo 隐藏字）
+    if (parseFloat(style.textIndent) <= -999) continue;
 
     const clipX = hidesX ? Math.round(el.scrollWidth - el.clientWidth) : 0;
     const clipY = hidesY ? Math.round(el.scrollHeight - el.clientHeight) : 0;
     if (clipX <= 2 && clipY <= 2) continue;
 
-    // 明确排除开发者显式声明的省略截断（Tailwind truncate / text-overflow: ellipsis / -webkit-line-clamp）
+    // 明确排除开发者显式声明的省略/多行摘要截断（Tailwind truncate / -webkit-line-clamp / mask-image 渐隐 / max-height: N*lh 整数行截断）
+    const maskImg = style.maskImage || style.getPropertyValue("-webkit-mask-image") || "none";
+    const lineClampProp = style.getPropertyValue("line-clamp");
+    const lineH = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 14) * 1.25;
+    const exactLines = lineH > 0 ? el.clientHeight / lineH : 0;
+    const isIntentionalMultiLineClamp =
+      clipX <= 2 &&
+      !el.matches(INTERACTIVE_SELECTOR) &&
+      style.maxHeight !== "none" &&
+      exactLines >= 1.9 &&
+      Math.abs(exactLines - Math.round(exactLines)) < 0.12;
     const isIntentionalEllipsis =
       (style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap" && clipY <= 2) ||
-      (style.webkitLineClamp && style.webkitLineClamp !== "none");
+      Boolean(style.webkitLineClamp && style.webkitLineClamp !== "none") ||
+      Boolean(lineClampProp && lineClampProp !== "none") ||
+      (maskImg !== "none" && clipX <= 2) ||
+      isIntentionalMultiLineClamp;
     if (isIntentionalEllipsis) continue;
 
     // 避免父子重复报错
@@ -439,9 +489,15 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
   }
 
   // -------------------------------------------------------------------------
-  // 规则 3：遮挡（仅首屏，基于祖先裁剪后的真实可见区域）与非嵌套控件重叠（全页）
+  // 规则 3：遮挡（仅首屏，基于祖先裁剪后的真实可见区域）与非嵌套控件重叠（全页，多行 inline 链接按行盒判定）
   // -------------------------------------------------------------------------
-  const interactives: Array<{ el: Element; rect: DOMRect; clipped: RectBox; pos: PositionType }> = [];
+  const interactives: Array<{
+    el: Element;
+    rect: DOMRect;
+    clipped: RectBox;
+    hitBoxes: RectBox[];
+    pos: PositionType;
+  }> = [];
   for (const el of Array.from(document.querySelectorAll(INTERACTIVE_SELECTOR))) {
     if ((el as HTMLButtonElement).disabled) continue;
     const { visible, style, rect, clippedRect } = isVisible(el);
@@ -450,7 +506,20 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
     const rawArea = rect.width * rect.height;
     const visArea = clippedRect.width * clippedRect.height;
     if (rawArea > 0 && visArea / rawArea < 0.5) continue;
-    interactives.push({ el, rect, clipped: clippedRect, pos: getPositionType(el) });
+
+    // 多行换行 inline <a> 的 getBoundingClientRect() 会把整段包围进来导致与紧邻链接 100% 假重叠，必须改用 getClientRects() 行盒
+    let hitBoxes: RectBox[] = [clippedRect];
+    if (style.display === "inline") {
+      const lineBoxes: RectBox[] = [];
+      for (const lr of Array.from(el.getClientRects())) {
+        if (lr.width < 2 || lr.height < 2) continue;
+        const cl = getAncestorClippedRect(el, lr);
+        if (cl.width >= 2 && cl.height >= 2) lineBoxes.push(cl);
+      }
+      if (lineBoxes.length > 0) hitBoxes = lineBoxes;
+    }
+
+    interactives.push({ el, rect, clipped: clippedRect, hitBoxes, pos: getPositionType(el) });
   }
 
   let obsCount = 0;
@@ -486,7 +555,7 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
     obsCount += 1;
   }
 
-  // 3B: 同层非父子交互控件可见区域重叠 > 25%
+  // 3B: 同层非父子交互控件真实可见区域（inline 按行盒计算）重叠 > 35%
   const overlappedPairs = new Set<string>();
   for (let i = 0; i < interactives.length && obsCount < MAX_FINDINGS_PER_RULE; i += 1) {
     const a = interactives[i];
@@ -496,14 +565,21 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
       // 跳过固定浮层与底层正常文档流之间的跨层误判
       if ((a.pos === "normal") !== (b.pos === "normal")) continue;
 
-      const xOverlap = Math.max(0, Math.min(a.clipped.right, b.clipped.right) - Math.max(a.clipped.left, b.clipped.left));
-      const yOverlap = Math.max(0, Math.min(a.clipped.bottom, b.clipped.bottom) - Math.max(a.clipped.top, b.clipped.top));
-      if (xOverlap <= 1 || yOverlap <= 1) continue;
+      let overlapArea = 0;
+      for (const ra of a.hitBoxes) {
+        for (const rb of b.hitBoxes) {
+          const xO = Math.max(0, Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left));
+          const yO = Math.max(0, Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top));
+          if (xO > 1 && yO > 1) overlapArea += xO * yO;
+        }
+      }
+      if (overlapArea <= 1) continue;
 
-      const overlapArea = xOverlap * yOverlap;
-      const minArea = Math.min(a.clipped.width * a.clipped.height, b.clipped.width * b.clipped.height);
+      const areaA = a.hitBoxes.reduce((sum, r) => sum + r.width * r.height, 0);
+      const areaB = b.hitBoxes.reduce((sum, r) => sum + r.width * r.height, 0);
+      const minArea = Math.min(areaA, areaB);
       const ratio = minArea > 0 ? overlapArea / minArea : 0;
-      if (ratio <= 0.25) continue;
+      if (ratio <= 0.35) continue;
 
       const selA = buildStableSelector(a.el);
       const selB = buildStableSelector(b.el);
@@ -541,11 +617,20 @@ export function runDomProbe(options: { scheme: ColorScheme; expectedWidth?: numb
 
   for (const el of allElements) {
     if (!hasDirectVisibleText(el)) continue;
-    if (el.getAttribute("aria-hidden") === "true") continue;
+    if (el.getAttribute("aria-hidden") === "true" || el.closest('[aria-hidden="true"]')) continue;
     if ((el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true") continue;
+
+    // 跳过纯装饰性标点/分隔符节点（如 "·"、"|"、"/"、"›"），避免把面包屑分隔点报成严重对比度缺陷
+    const directText = Array.from(el.childNodes)
+      .filter((n) => n.nodeType === Node.TEXT_NODE)
+      .map((n) => n.textContent || "")
+      .join("")
+      .trim();
+    if (!/[\p{L}\p{N}]/u.test(directText)) continue;
 
     const { visible, style, rect } = isVisible(el);
     if (!visible) continue;
+    if (parseFloat(style.textIndent) <= -999) continue;
     if (resolveEffectiveOpacity(el) < 0.5) continue;
 
     // 跳过 Tailwind 渐变文字（bg-clip-text text-transparent）避免把透明填充色误报为对比度 1:1

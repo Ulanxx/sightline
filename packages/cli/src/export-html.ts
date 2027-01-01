@@ -39,11 +39,13 @@ export function buildStandaloneHtmlReport(run: AuditRun, store: RunStore): strin
         .join("");
 
       const badge =
-        vp.status === "single-theme"
-          ? `<span class="pill muted">Single-theme · deduped</span>`
-          : vp.findingCount === 0
-            ? `<span class="pill clean">0 issues</span>`
-            : `<span class="pill ${vp.criticalCount ? "crit" : "warn"}">${vp.findingCount} issue(s)</span>`;
+        vp.status === "auth-expired"
+          ? `<span class="pill warn">Auth expired</span>`
+          : vp.status === "single-theme"
+            ? `<span class="pill muted">Single-theme · deduped</span>`
+            : vp.findingCount === 0
+              ? `<span class="pill clean">0 issues</span>`
+              : `<span class="pill ${vp.criticalCount ? "crit" : "warn"}">${vp.findingCount} issue(s)</span>`;
 
       return `
         <article class="vp-card">
@@ -59,10 +61,17 @@ export function buildStandaloneHtmlReport(run: AuditRun, store: RunStore): strin
     })
     .join("");
 
+  const authBanner = run.authRedirectDetected
+    ? `<div class="auth-banner"><strong>Auth session expired</strong><span>Redirected to ${esc(run.finalUrl || "login page")}. Visual findings were skipped to avoid false reports.</span></div>`
+    : "";
+  const authPill = run.authProfile ? `<span class="pill muted mono">auth: ${esc(run.authProfile)}</span>` : "";
+
   const findingRows =
-    run.findings.length === 0
-      ? `<div class="clean-banner"><strong>All viewports clean</strong><span>0 visual, contrast, clipping, or runtime defects detected.</span></div>`
-      : run.findings
+    run.authRedirectDetected
+      ? authBanner
+      : run.findings.length === 0
+        ? `<div class="clean-banner"><strong>All viewports clean</strong><span>0 visual, contrast, clipping, or runtime defects detected.</span></div>`
+        : run.findings
           .map((f) => {
             const metrics = Object.entries(f.measured || {})
               .slice(0, 4)
@@ -129,6 +138,8 @@ export function buildStandaloneHtmlReport(run: AuditRun, store: RunStore): strin
   .f-hint{font-size:11.5px;color:var(--ink2)}
   .clean-banner{padding:24px;border-radius:10px;border:1px solid rgba(48,196,130,.4);background:rgba(48,196,130,.12);color:var(--green)}
   .clean-banner strong{display:block;font-size:15px;margin-bottom:4px}
+  .auth-banner{padding:16px 20px;border-radius:10px;border:1px solid rgba(239,176,59,.45);background:rgba(239,176,59,.12);color:var(--amber);margin-bottom:18px}
+  .auth-banner strong{display:block;font-size:14px;margin-bottom:3px}
 </style>
 </head>
 <body>
@@ -139,11 +150,13 @@ export function buildStandaloneHtmlReport(run: AuditRun, store: RunStore): strin
       <div class="mono muted" style="font-size:12px;margin-top:4px">${esc(run.url)} · ${esc(run.runId)} · ${(run.durationMs / 1000).toFixed(2)}s</div>
     </div>
     <div class="pills">
+      ${authPill}
       <span class="pill ${run.summary.critical ? "crit" : "clean"}">Critical: ${run.summary.critical}</span>
       <span class="pill ${run.summary.warning ? "warn" : "muted"}">Warning: ${run.summary.warning}</span>
       ${deltaBadge}
     </div>
   </header>
+  ${authBanner}
   <section class="grid">${viewportCards}</section>
   <h2>Findings (${run.findings.length})</h2>
   <section class="findings">${findingRows}</section>

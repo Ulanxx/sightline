@@ -1,13 +1,14 @@
-// 零外部 SDK 依赖的 stdio JSON-RPC 2.0 MCP 服务器（4 个核心工具：audit_url / get_finding_image / compare_audits / list_runs）
+// 零外部 SDK 依赖的 stdio JSON-RPC 2.0 MCP 服务器（5 个工具：audit_url / audit_routes / get_finding_image / compare_audits / list_runs）
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { ActionStep, ViewportPreset } from "@sightline/probe";
+import type { ActionStep, BatchRouteInput, ViewportPreset } from "@sightline/probe";
+import { AuthStore } from "./auth";
 import { compareRuns } from "./compare";
-import { runAudit } from "./runner";
+import { runAudit, runBatchAudit } from "./runner";
 import { startBoardServer, type BoardServerHandle } from "./server";
 import { RunStore } from "./store";
 
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.2.0";
 
 interface RpcRequest {
   jsonrpc?: string;
@@ -32,51 +33,104 @@ function openExternalUrl(url: string): void {
   }
 }
 
+const VIEWPORT_ITEM_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    label: { type: "string" },
+    width: { type: "integer", minimum: 280, maximum: 3840 },
+    height: { type: "integer", minimum: 320, maximum: 2160 },
+    scheme: { type: "string", enum: ["light", "dark"] },
+    isMobile: { type: "boolean" },
+    hasTouch: { type: "boolean" },
+  },
+  required: ["id", "label", "width", "height", "scheme"],
+};
+
+const STEP_ITEM_SCHEMA = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["click", "fill", "press", "waitFor"] },
+    selector: { type: "string" },
+    value: { type: "string" },
+    key: { type: "string" },
+    ms: { type: "integer" },
+  },
+  required: ["action"],
+};
+
 function toolDefinitions() {
   return [
     {
       name: "audit_url",
       description:
-        "Audit a local or public URL across multiple viewports (desktop light/dark, narrow, mobile) for high-confidence visual and runtime defects. Returns compact structured JSON with selectors, measurements, and finding IDs (use get_finding_image to inspect a cropped red-box PNG on demand).",
+        "Audit a local or public URL across multiple viewports (desktop light/dark, narrow, mobile) for high-confidence visual and runtime defects. Automatically reuses any locally saved auth profile for the origin unless authProfile is 'none'. Returns compact structured JSON with selectors, measurements, and finding IDs (use get_finding_image to inspect a cropped red-box PNG on demand).",
       inputSchema: {
         type: "object",
         properties: {
           url: { type: "string", description: "Target http/https URL, e.g. http://localhost:3000" },
+          authProfile: {
+            type: "string",
+            description:
+              "Optional local auth profile name (default 'auto' matches saved origin session; 'none' forces anonymous; named profile only, no file paths)",
+          },
+          ignoreThirdPartyErrors: {
+            type: "boolean",
+            description: "Filter out third-party failed requests and CORS console noise (defaults to false on localhost, true on public sites)",
+          },
           viewports: {
             type: "array",
             description: "Optional viewport overrides",
-            items: {
-              type: "object",
-              properties: {
-                id: { type: "string" },
-                label: { type: "string" },
-                width: { type: "integer", minimum: 280, maximum: 3840 },
-                height: { type: "integer", minimum: 320, maximum: 2160 },
-                scheme: { type: "string", enum: ["light", "dark"] },
-                isMobile: { type: "boolean" },
-                hasTouch: { type: "boolean" },
-              },
-              required: ["id", "label", "width", "height", "scheme"],
-            },
+            items: VIEWPORT_ITEM_SCHEMA,
           },
           steps: {
             type: "array",
             description: "Optional read-only/setup actions (click, fill, press, waitFor) before auditing",
-            items: {
-              type: "object",
-              properties: {
-                action: { type: "string", enum: ["click", "fill", "press", "waitFor"] },
-                selector: { type: "string" },
-                value: { type: "string" },
-                key: { type: "string" },
-                ms: { type: "integer" },
-              },
-              required: ["action"],
-            },
+            items: STEP_ITEM_SCHEMA,
           },
           openBoard: { type: "boolean", description: "Open the local interactive visual board in browser" },
         },
         required: ["url"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "audit_routes",
+      description:
+        "Batch-audit multiple routes (up to 20) under a baseUrl using a single shared Chrome process. Automatically reuses saved local auth profiles per origin and opens/links the live visual board with a clickable Batch Route Strip.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          baseUrl: { type: "string", description: "Base http/https URL, e.g. http://localhost:3000" },
+          routes: {
+            type: "array",
+            minItems: 1,
+            maxItems: 20,
+            description: "Array of route paths (e.g. ['/', '/pricing', '/dashboard']) or { path, label?, steps? } objects",
+            items: {
+              oneOf: [
+                { type: "string" },
+                {
+                  type: "object",
+                  properties: {
+                    path: { type: "string" },
+                    label: { type: "string" },
+                    steps: { type: "array", items: STEP_ITEM_SCHEMA },
+                  },
+                  required: ["path"],
+                },
+              ],
+            },
+          },
+          authProfile: {
+            type: "string",
+            description: "Optional auth profile ('auto', 'none', or named profile inside local auth store)",
+          },
+          ignoreThirdPartyErrors: { type: "boolean" },
+          viewports: { type: "array", items: VIEWPORT_ITEM_SCHEMA },
+          openBoard: { type: "boolean", description: "Open the batch view in the local interactive board" },
+        },
+        required: ["baseUrl", "routes"],
         additionalProperties: false,
       },
     },
@@ -123,12 +177,12 @@ function toolDefinitions() {
   ];
 }
 
-export async function runMcpServer(store: RunStore): Promise<void> {
+export async function runMcpServer(store: RunStore, authStore = new AuthStore()): Promise<void> {
   let boardHandle: BoardServerHandle | null = null;
 
   async function ensureBoard(): Promise<BoardServerHandle> {
     if (!boardHandle) {
-      boardHandle = await startBoardServer({ store });
+      boardHandle = await startBoardServer({ store, authStore });
     }
     return boardHandle;
   }
@@ -144,19 +198,25 @@ export async function runMcpServer(store: RunStore): Promise<void> {
           url,
           viewports: Array.isArray(args.viewports) ? (args.viewports as ViewportPreset[]) : undefined,
           steps: Array.isArray(args.steps) ? (args.steps as ActionStep[]) : undefined,
+          auth: typeof args.authProfile === "string" ? args.authProfile : undefined,
+          authStore,
+          allowArbitraryAuthPath: false,
+          ignoreThirdPartyErrors:
+            typeof args.ignoreThirdPartyErrors === "boolean" ? args.ignoreThirdPartyErrors : undefined,
           store,
         });
         const board = await ensureBoard();
         const boardUrl = board.boardUrl({ runId: run.runId });
         if (args.openBoard === true) openExternalUrl(boardUrl);
 
-        // 返回紧凑 JSON，不包含任何大图 Base64
         const compact = {
           runId: run.runId,
           url: run.url,
           timestamp: run.timestamp,
           durationMs: run.durationMs,
           boardUrl,
+          ...(run.authProfile ? { authProfile: run.authProfile } : {}),
+          ...(run.authRedirectDetected ? { authRedirectDetected: true, finalUrl: run.finalUrl } : {}),
           summary: run.summary,
           ...(run.comparedToPrevious ? { comparedToPrevious: run.comparedToPrevious } : {}),
           viewports: run.viewports.map((v) => ({
@@ -186,6 +246,73 @@ export async function runMcpServer(store: RunStore): Promise<void> {
           })),
         };
         return { isError: false, content: [{ type: "text", text: JSON.stringify(compact, null, 2) }] };
+      }
+
+      if (name === "audit_routes") {
+        const baseUrl = String(args.baseUrl || "").trim();
+        const routes = Array.isArray(args.routes) ? (args.routes as BatchRouteInput[]) : [];
+        if (!baseUrl || routes.length === 0) {
+          return { isError: true, content: [{ type: "text", text: "Missing required parameters: baseUrl and non-empty routes" }] };
+        }
+        const { batch, runs } = await runBatchAudit({
+          baseUrl,
+          routes,
+          viewports: Array.isArray(args.viewports) ? (args.viewports as ViewportPreset[]) : undefined,
+          auth: typeof args.authProfile === "string" ? args.authProfile : undefined,
+          authStore,
+          allowArbitraryAuthPath: false,
+          ignoreThirdPartyErrors:
+            typeof args.ignoreThirdPartyErrors === "boolean" ? args.ignoreThirdPartyErrors : undefined,
+          store,
+        });
+        const board = await ensureBoard();
+        const firstRunId = batch.routes[0]?.runId;
+        const boardUrl = board.boardUrl({ batchId: batch.batchId, runId: firstRunId });
+        if (args.openBoard === true) openExternalUrl(boardUrl);
+
+        // 控制整批返回体体积：单路由最多附带 6 条摘要，总计最多 24 条，细节可用 get_finding_image / compare_audits 下钻
+        let remainingBudget = 24;
+        const compactRoutes = batch.routes.map((r, idx) => {
+          const full = runs[idx];
+          const take = Math.min(6, remainingBudget);
+          const sliced = (full?.findings ?? []).slice(0, take).map((f) => ({
+            id: f.id,
+            rule: f.rule,
+            severity: f.severity,
+            viewport: f.viewport,
+            selector: f.selector,
+            summary: f.summary,
+            hasCropImage: Boolean(f.cropPath),
+          }));
+          remainingBudget = Math.max(0, remainingBudget - sliced.length);
+          return {
+            ...r,
+            truncatedFindingsCount: Math.max(0, (full?.findings.length ?? 0) - sliced.length),
+            findings: sliced,
+          };
+        });
+
+        return {
+          isError: false,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  batchId: batch.batchId,
+                  baseUrl: batch.baseUrl,
+                  durationMs: batch.durationMs,
+                  boardUrl,
+                  ...(batch.authProfile ? { authProfile: batch.authProfile } : {}),
+                  summary: batch.summary,
+                  routes: compactRoutes,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
       }
 
       if (name === "get_finding_image") {
@@ -268,6 +395,9 @@ export async function runMcpServer(store: RunStore): Promise<void> {
                   runId: r.runId,
                   url: r.url,
                   timestamp: r.timestamp,
+                  ...(r.batchId ? { batchId: r.batchId, routePath: r.routePath } : {}),
+                  ...(r.authProfile ? { authProfile: r.authProfile } : {}),
+                  ...(r.authRedirectDetected ? { authRedirectDetected: true } : {}),
                   summary: r.summary,
                 })),
                 null,
@@ -299,7 +429,6 @@ export async function runMcpServer(store: RunStore): Promise<void> {
       return;
     }
 
-    // 通知类消息无 id，不需要回包
     if (req.id === undefined) return;
     const id = req.id;
     const method = req.method || "";

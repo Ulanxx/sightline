@@ -37,13 +37,13 @@ Coding Agent 写页面已经很快，但跨视口和暗黑模式下依然高频�
 
 ![1:1 精查视图](docs/images/board-inspect.png)
 
-## 6 类高置信度检测规则（实战零误报加固）
+## 6 类高置信度检测规则（经 10 个外部主流真实站点压测加固）
 
-1. **`horizontal-overflow`**：抓真实横向溢出（含移动端视口放大陷阱），自动去重同级噪声。
-2. **`clipped-or-out-of-bounds`**：抓元素被祖先硬裁切，自动放行主动写的 `text-overflow: ellipsis`（Tailwind `truncate`）、`-webkit-line-clamp` 以及 `h-screen` 内部滚动容器。
-3. **`obscured-or-overlapping`**：对首屏可交互控件做多点 `elementFromPoint` 采样，抓真实点击遮挡。
-4. **`severe-contrast-break`**：两段式安全暗黑探测（先 `prefers-color-scheme: dark`，再检测根样式表 `.dark` / `[data-theme="dark"]` 并校验画布亮度确实变暗，避免把局部 `.dark` 按钮误判为暗黑主题；自动排除渐变字 `background-clip: text` 与祖先弱化透明度）。
-5. **`broken-image` / `console-error` / `page-error` / `failed-request`**：抓可见裂图（排除隐藏弹窗占位图与首屏外未加载 lazy 图）及运行时错误。
+1. **`horizontal-overflow`**：抓真实横向溢出（含移动端视口放大陷阱），尊重根级 `overflow-x: clip/hidden` 装饰层并自动去重同级噪声。
+2. **`clipped-or-out-of-bounds`**：抓元素被祖先硬裁切，自动放行主动写的 `text-overflow: ellipsis`（Tailwind `truncate`）、`-webkit-line-clamp` / `max-height: N×lh` 多行摘要截断、纯图裁切画框、离屏跳转链接、`sr-only` 以及 `h-screen` 内部滚动容器。
+3. **`obscured-or-overlapping`**：对首屏可交互控件做 `elementFromPoint` 遮挡检测，并对多行 `inline <a>` 按 `getClientRects()` 行盒判定，彻底消除换行链接假重叠。
+4. **`severe-contrast-break`**：内置完整 CSS Color 4 色彩换算（`oklch()`、`oklab()`、CIE `lab()`、`lch()`、`color(srgb | display-p3)`）+ 两段式安全暗黑探测（先 `prefers-color-scheme: dark`，再检测根样式表 `.dark` / `[data-theme="dark"]` 并校验画布亮度变暗；自动排除渐变字 `background-clip: text`、祖先弱化透明度与纯装饰分隔符）。
+5. **`broken-image` / `console-error` / `page-error` / `failed-request`**：抓可见裂图（排除隐藏弹窗占位图与首屏外未加载 lazy 图）及运行时错误；采用 CDP `addInitScript` 预注入探针穿透严格 CSP（GitHub Docs / MDN 实测稳定运行），并按本地/公网智能过滤第三方资源与 CORS 噪点。
 6. **`missing-focus-indicator`**：截屏后执行首屏键盘 `Tab` 探测，揪出被误删焦点轮廓的可交互控件。
 
 ## 快速上手
@@ -64,11 +64,26 @@ pnpm playground
 
 会自动拉起内置翻车页与修复态（`?fixed=1`），跑完两次真实扫描并直接打开 Before/After 对比画板。
 
-### 2. 扫描任意本地服务或线上网址
+### 2. 扫描任意本地服务或线上网址（单页 / 多路由批量 / 登录态）
 
 ```sh
 # 扫描并打开活画板
 node packages/cli/dist/bin.js http://localhost:3000
+
+# 多路由批量扫描（共享单个 Chrome 进程，活画板自动展示顶部路由切换条）
+node packages/cli/dist/bin.js http://localhost:3000 --routes /,/pricing,/dashboard
+
+# 使用项目配置文件 sightline.config.json 批量验收
+node packages/cli/dist/bin.js batch --config sightline.config.json
+
+# 本地登录态：打开可见 Chrome 手动登录一次并保存到 ~/.cache/sightline/auth/（0600 权限，不进仓库）
+# 后续 CLI / 活画板 / MCP 扫描同域名会自动复用（加 --no-auth 可强制匿名）
+node packages/cli/dist/bin.js auth http://localhost:3000/login
+node packages/cli/dist/bin.js auth list
+node packages/cli/dist/bin.js auth clear localhost-3000
+
+# 附加仅同源生效的自定义请求头（绝不向第三方域名泄露）
+node packages/cli/dist/bin.js http://localhost:3000/dashboard --header "Authorization: Bearer <token>"
 
 # 无头输出结构化 JSON（适合 CI / 脚本）
 node packages/cli/dist/bin.js http://localhost:3000 --no-open --json
@@ -106,9 +121,10 @@ codex mcp add sightline -- "$(which node)" "$(pwd)/packages/cli/dist/bin.js" mcp
 }
 ```
 
-### 暴露的 4 个 MCP 工具
+### 暴露的 5 个 MCP 工具
 
-- `audit_url`：多视口并发体检，返回紧凑结构化缺陷、红框坐标，以及与上次同 URL 扫描的自动对比增量（`comparedToPrevious`）。
+- `audit_url`：多视口并发体检（自动复用本机已保存的同源登录态，除非传 `authProfile: "none"`），返回紧凑结构化缺陷、红框坐标、`authRedirectDetected` 以及与上次同 URL 扫描的自动对比增量（`comparedToPrevious`）。
+- `audit_routes`：单浏览器实例复用，批量扫描最多 20 条路由，返回每条路由摘要并给出带 Batch 路由切换条的活画板链接。
 - `get_finding_image`：按需返回单条缺陷的红框局部裁剪 PNG（原生 MCP `ImageContent`，15–40KB，不受沙箱文件系统限制）。
 - `compare_audits`：对比 `beforeRunId` 与 `afterRunId`（`fixed` / `remaining` / `regressions`）。
 - `list_runs`：列出本机最近扫描记录。

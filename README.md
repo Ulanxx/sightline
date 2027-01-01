@@ -37,13 +37,13 @@ Instead of dumping a blurry full-page screenshot into an LLM and hoping it spots
 
 ![1:1 Inspect View](docs/images/board-inspect.png)
 
-## High-Confidence Rules (Engineered for Zero Noise)
+## High-Confidence Rules (Battle-Tested on 10 Real Production Sites)
 
-1. **`horizontal-overflow`** — Catches real page/element horizontal overflow (including mobile zoom-out traps) while deduplicating sibling noise.
-2. **`clipped-or-out-of-bounds`** — Detects text/controls clipped by ancestors, while respecting intentional `text-overflow: ellipsis` (`truncate`), `-webkit-line-clamp`, and `h-screen` scrollable containers.
-3. **`obscured-or-overlapping`** — Samples `elementFromPoint` across first-screen interactive controls to find real click/tap blockers.
-4. **`severe-contrast-break`** — Two-stage dark-mode activation (`prefers-color-scheme: dark` first, then verified stylesheet root `.dark` / `[data-theme="dark"]` with canvas luminance rollback so `.dark` utility buttons never trigger false dark mode; excludes `background-clip: text` gradients and ancestor-faded text).
-5. **`broken-image` / `console-error` / `page-error` / `failed-request`** — Flags visible broken images (ignoring hidden modal placeholders and below-the-fold lazy images) and runtime errors.
+1. **`horizontal-overflow`** — Catches real page/element horizontal overflow (including mobile zoom-out traps) while respecting root `overflow-x: clip/hidden` decorative glows and deduplicating sibling noise.
+2. **`clipped-or-out-of-bounds`** — Detects text/controls clipped by ancestors, while respecting intentional `text-overflow: ellipsis` (`truncate`), `-webkit-line-clamp` / `max-height: N×lh` excerpt clamps, pure image crop cards, off-screen skip links, `sr-only`, and `h-screen` scrollable containers.
+3. **`obscured-or-overlapping`** — Samples `elementFromPoint` across first-screen interactive controls and compares per-line `getClientRects()` boxes so wrapped inline `<a>` links never trigger false overlaps.
+4. **`severe-contrast-break`** — Full CSS Color 4 math (`oklch()`, `oklab()`, CIE `lab()`, `lch()`, `color(srgb | display-p3)`) + two-stage dark-mode activation (`prefers-color-scheme: dark` first, then verified stylesheet root `.dark` / `[data-theme="dark"]` with canvas luminance rollback; excludes `background-clip: text` gradients, ancestor-faded text, and decorative punctuation separators).
+5. **`broken-image` / `console-error` / `page-error` / `failed-request`** — Flags visible broken images (ignoring hidden modal placeholders and below-the-fold lazy images) and runtime errors, with CSP-immune `addInitScript` injection (works cleanly on strict-CSP sites like GitHub Docs & MDN) and smart third-party noise filtering.
 6. **`missing-focus-indicator`** — Post-screenshot keyboard `Tab` probe across first-screen interactive elements to catch stripped focus outlines.
 
 ## Quickstart
@@ -64,11 +64,26 @@ pnpm playground
 
 This starts a local fixture page with 5 realistic visual bugs alongside its fixed version (`?fixed=1`), audits both, and opens the live board directly in Before/After compare mode.
 
-### 2. Audit any local or public URL
+### 2. Audit any local or public URL (single page, batch routes, or authenticated pages)
 
 ```sh
 # Audit and open the live board
 node packages/cli/dist/bin.js http://localhost:3000
+
+# Batch-audit multiple routes sharing a single Chrome process
+node packages/cli/dist/bin.js http://localhost:3000 --routes /,/pricing,/dashboard
+
+# Or run from a project-level sightline.config.json
+node packages/cli/dist/bin.js batch --config sightline.config.json
+
+# Log in once in visible Chrome and save local storageState (~/.cache/sightline/auth/, mode 0600)
+# Future CLI / Board / MCP scans for the same origin automatically reuse it (use --no-auth to skip)
+node packages/cli/dist/bin.js auth http://localhost:3000/login
+node packages/cli/dist/bin.js auth list
+node packages/cli/dist/bin.js auth clear localhost-3000
+
+# Pass same-origin auth headers (never leaked to 3rd-party origins)
+node packages/cli/dist/bin.js http://localhost:3000/dashboard --header "Authorization: Bearer <token>"
 
 # Headless JSON output (CI / scripts)
 node packages/cli/dist/bin.js http://localhost:3000 --no-open --json
@@ -76,7 +91,7 @@ node packages/cli/dist/bin.js http://localhost:3000 --no-open --json
 # Export a standalone offline HTML report with embedded screenshots
 node packages/cli/dist/bin.js http://localhost:3000 --no-open --export report.html
 
-# Check browser detection & print ready-to-paste MCP configs
+# Check browser detection, auth dir & print ready-to-paste MCP configs
 node packages/cli/dist/bin.js doctor
 ```
 
@@ -108,7 +123,8 @@ codex mcp add sightline -- "$(which node)" "$(pwd)/packages/cli/dist/bin.js" mcp
 
 ### Exposed MCP Tools
 
-- `audit_url` — Runs a multi-viewport audit and returns compact structured findings, coordinates, and automatic `comparedToPrevious` deltas (`fixed` / `remaining` / `regressions`).
+- `audit_url` — Runs a multi-viewport audit (auto-reusing any saved local auth profile for that origin unless `authProfile: "none"`) and returns compact structured findings, coordinates, `authRedirectDetected`, and automatic `comparedToPrevious` deltas (`fixed` / `remaining` / `regressions`).
+- `audit_routes` — Batch-audits up to 20 routes under a `baseUrl` sharing one Chrome process, returning per-route summaries and a `boardUrl` with the interactive Batch Route Strip.
 - `get_finding_image` — Returns the cropped red-box PNG for one specific finding as native MCP `ImageContent` (15–40 KB), working cleanly even inside sandboxed agents.
 - `compare_audits` — Compares `beforeRunId` and `afterRunId` to verify fixes and detect regressions.
 - `list_runs` — Lists recent local audit runs.

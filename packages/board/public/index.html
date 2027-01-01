@@ -18,6 +18,7 @@
 
       <form class="url-form" id="scanForm">
         <input id="urlInput" type="text" spellcheck="false" autocomplete="off" placeholder="http://localhost:3000" aria-label="Target URL" />
+        <select id="authSelect" class="select auth-select" aria-label="Auth Profile" hidden></select>
         <button class="btn btn-primary" type="submit" id="btnRescan">
           <span class="spinner" id="scanSpinner" hidden></span>
           <span id="btnRescanLabel">Rescan</span>
@@ -45,10 +46,14 @@
     <!-- 本机活跃开发端口快捷栏（仅探测到本机 dev server 时显示） -->
     <div class="ports-strip" id="portsStrip" hidden></div>
 
+    <!-- 多路由批量验收切换条（仅在查看 Batch 批次时显示） -->
+    <div class="batch-strip" id="batchStrip" hidden></div>
+
     <!-- 主体：左侧多视口舞台 + 右侧缺陷检查器 -->
     <div class="main">
       <section class="stage" id="stage">
         <div class="stage-bar" id="stageBar" hidden></div>
+        <div class="auth-banner" id="authBanner" hidden></div>
 
         <div class="stage-body" id="stageBody">
           <div class="empty-state" id="emptyState">

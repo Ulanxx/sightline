@@ -1,13 +1,14 @@
-// 本地安全 HTTP 服务（托管纯静态画板 + 带随机 Session Token 与 Origin 校验的活画板扫描 API）
+// 本地安全 HTTP 服务（托管纯静态画板 + 带随机 Session Token 与 Origin 校验的活画板扫描/批量 API）
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ActionStep, ViewportPreset } from "@sightline/probe";
+import type { ActionStep, BatchRouteInput, ViewportPreset } from "@sightline/probe";
+import { AuthStore } from "./auth";
 import { compareRuns } from "./compare";
 import { buildStandaloneHtmlReport } from "./export-html";
-import { runAudit } from "./runner";
+import { runAudit, runBatchAudit } from "./runner";
 import { isValidId, RunStore } from "./store";
 
 const MIME_TYPES: Record<string, string> = {
@@ -104,17 +105,19 @@ export interface BoardServerHandle {
   port: number;
   origin: string;
   token: string;
-  boardUrl(params?: { runId?: string; compareBefore?: string; compareAfter?: string }): string;
+  boardUrl(params?: { runId?: string; batchId?: string; compareBefore?: string; compareAfter?: string }): string;
   close(): Promise<void>;
 }
 
 /** 启动仅绑定 127.0.0.1 的本地画板服务，写操作严格校验 Host + Origin + 随机 Token */
 export async function startBoardServer(options: {
   store: RunStore;
+  authStore?: AuthStore;
   port?: number;
   boardDir?: string;
 }): Promise<BoardServerHandle> {
   const boardDir = options.boardDir ?? resolveBoardPublicDir();
+  const authStore = options.authStore ?? new AuthStore();
   const token = randomBytes(24).toString("hex");
   let boundPort = options.port ?? 0;
 
@@ -145,8 +148,70 @@ export async function startBoardServer(options: {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/auth") {
+        sendJson(res, 200, { profiles: authStore.listProfiles() });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/batches") {
+        const limit = Number(urlObj.searchParams.get("limit") || "15");
+        sendJson(res, 200, { batches: options.store.listBatches(limit) });
+        return;
+      }
+
+      if (method === "GET" && pathname.startsWith("/api/batches/")) {
+        const batchId = decodeURIComponent(pathname.slice("/api/batches/".length));
+        const batch = options.store.loadBatch(batchId);
+        if (!batch) {
+          sendJson(res, 404, { error: "Batch not found" });
+          return;
+        }
+        sendJson(res, 200, batch);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/batches") {
+        if (req.headers.origin !== expectedOrigin) {
+          sendJson(res, 403, { error: "Cross-origin write blocked" });
+          return;
+        }
+        try {
+          const body = (await readJsonBody(req)) as {
+            baseUrl?: string;
+            routes?: BatchRouteInput[];
+            authProfile?: string;
+            viewports?: ViewportPreset[];
+            ignoreThirdPartyErrors?: boolean;
+          };
+          if (!body.baseUrl || typeof body.baseUrl !== "string") {
+            sendJson(res, 400, { error: "Missing baseUrl" });
+            return;
+          }
+          if (!Array.isArray(body.routes) || body.routes.length === 0) {
+            sendJson(res, 400, { error: "Missing routes array" });
+            return;
+          }
+          const { batch } = await runBatchAudit({
+            baseUrl: body.baseUrl,
+            routes: body.routes,
+            viewports: body.viewports,
+            store: options.store,
+            auth: typeof body.authProfile === "string" ? body.authProfile : undefined,
+            authStore,
+            allowArbitraryAuthPath: false,
+            ignoreThirdPartyErrors:
+              typeof body.ignoreThirdPartyErrors === "boolean" ? body.ignoreThirdPartyErrors : undefined,
+          });
+          sendJson(res, 200, batch);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          sendJson(res, 400, { error: message });
+        }
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/runs") {
-        const limit = Number(urlObj.searchParams.get("limit") || "20");
+        const limit = Number(urlObj.searchParams.get("limit") || "40");
         const runs = options.store.listRuns({ limit });
         sendJson(res, 200, {
           runs: runs.map((r) => ({
@@ -154,6 +219,11 @@ export async function startBoardServer(options: {
             url: r.url,
             timestamp: r.timestamp,
             durationMs: r.durationMs,
+            batchId: r.batchId,
+            routePath: r.routePath,
+            routeLabel: r.routeLabel,
+            authProfile: r.authProfile,
+            authRedirectDetected: r.authRedirectDetected,
             summary: r.summary,
           })),
         });
@@ -203,7 +273,7 @@ export async function startBoardServer(options: {
       }
 
       if (method === "POST" && pathname === "/api/runs") {
-        // 写接口双重防护：严格要求同源 Origin + 随机 Token，防外部页面跨站驱动本机 Chrome
+        // 写接口双重防护：严格要求同源 Origin + 随机 Token，禁止传入任意本地文件路径
         if (req.headers.origin !== expectedOrigin) {
           sendJson(res, 403, { error: "Cross-origin write blocked" });
           return;
@@ -213,6 +283,8 @@ export async function startBoardServer(options: {
             url?: string;
             viewports?: ViewportPreset[];
             steps?: ActionStep[];
+            authProfile?: string;
+            ignoreThirdPartyErrors?: boolean;
           };
           if (!body.url || typeof body.url !== "string") {
             sendJson(res, 400, { error: "Missing url" });
@@ -223,6 +295,11 @@ export async function startBoardServer(options: {
             viewports: body.viewports,
             steps: body.steps,
             store: options.store,
+            auth: typeof body.authProfile === "string" ? body.authProfile : undefined,
+            authStore,
+            allowArbitraryAuthPath: false,
+            ignoreThirdPartyErrors:
+              typeof body.ignoreThirdPartyErrors === "boolean" ? body.ignoreThirdPartyErrors : undefined,
           });
           sendJson(res, 200, run);
         } catch (err) {
@@ -261,7 +338,6 @@ export async function startBoardServer(options: {
     if (method === "GET") {
       const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
       const candidate = resolve(boardDir, rel);
-      // 防止目录穿越
       if (!candidate.startsWith(boardDir)) {
         res.writeHead(403);
         res.end("Forbidden");
@@ -292,11 +368,11 @@ export async function startBoardServer(options: {
     token,
     boardUrl(params) {
       const qs = new URLSearchParams();
+      if (params?.batchId) qs.set("batch", params.batchId);
       if (params?.runId) qs.set("run", params.runId);
       if (params?.compareBefore) qs.set("before", params.compareBefore);
       if (params?.compareAfter) qs.set("after", params.compareAfter);
       const query = qs.toString() ? `?${qs.toString()}` : "";
-      // Token 放在 URL fragment 中，浏览器不会发给任何 Referer 或日志
       return `${origin}/${query}#token=${token}`;
     },
     close() {

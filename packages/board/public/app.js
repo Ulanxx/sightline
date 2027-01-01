@@ -27,6 +27,14 @@ const I18N = {
     issues: (n) => `${n} issue${n === 1 ? "" : "s"}`,
     clean: "0 issues",
     singleTheme: "Single-theme · deduped",
+    authExpired: "Auth expired",
+    authExpiredTitle: "Auth session expired — findings skipped",
+    authExpiredDesc: (u) => `Redirected to ${u}. Re-authenticate to audit this protected route:`,
+    authAuto: "Auth: Auto",
+    authNone: "Anonymous",
+    batchSummary: (c, t) => `Batch ${c}/${t} clean`,
+    rescanBatch: "Rescan Batch",
+    rescanBatchDone: (c, t, s) => `Batch done in ${s}s · ${c}/${t} routes clean.`,
     emptyTitle: "Ready to inspect",
     emptyDesc: "Enter any localhost or web URL above to run a zero-noise multi-viewport audit.",
     cleanTitle: "All viewports clean",
@@ -76,6 +84,14 @@ const I18N = {
     issues: (n) => `${n} 处问题`,
     clean: "0 问题",
     singleTheme: "单主题 · 已去重",
+    authExpired: "登录已过期",
+    authExpiredTitle: "登录态已失效，已跳过缺陷采集",
+    authExpiredDesc: (u) => `页面已跳转至 ${u}，请重新登录后再扫受保护路由：`,
+    authAuto: "登录态：自动",
+    authNone: "匿名访问",
+    batchSummary: (c, t) => `批量 ${c}/${t} 路由通过`,
+    rescanBatch: "重扫整批",
+    rescanBatchDone: (c, t, s) => `整批扫描完成（${s}s）· ${c}/${t} 条路由通过。`,
     emptyTitle: "准备就绪",
     emptyDesc: "在上方输入任意 localhost 或线上网址，几秒完成多视口零误报视觉验收。",
     cleanTitle: "全部视口验证通过",
@@ -116,6 +132,9 @@ const state = {
   mode: "grid", // "grid" | "focus" | "compare"
   runs: [],
   localPorts: [],
+  authProfiles: [],
+  selectedAuthProfile: "auto",
+  activeBatch: null,
   activeRun: null,
   focusViewportId: null,
   focusZoom: "fit", // "fit" | "actual"
@@ -377,6 +396,105 @@ function syncStaticText() {
   $("inspectorFoot").innerHTML = `<span>${t("footNav")}</span><span>${t("footView")}</span><span>${t("footEsc")}</span>`;
 }
 
+function renderAuthSelector() {
+  const sel = $("authSelect");
+  if (!state.authProfiles.length) {
+    sel.hidden = true;
+    return;
+  }
+  sel.hidden = false;
+  const opts = [
+    { value: "auto", label: t("authAuto") },
+    { value: "none", label: t("authNone") },
+    ...state.authProfiles.map((p) => ({ value: p.name, label: `auth:${p.name}` })),
+  ];
+  sel.innerHTML = opts
+    .map(
+      (o) =>
+        `<option value="${escapeHtml(o.value)}" ${state.selectedAuthProfile === o.value ? "selected" : ""}>${escapeHtml(o.label)}</option>`,
+    )
+    .join("");
+}
+
+function renderBatchStrip() {
+  const strip = $("batchStrip");
+  const batch = state.activeBatch;
+  if (!batch || !batch.routes?.length) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  const cleanCount = batch.routes.filter((r) => !r.authRedirectDetected && r.total === 0).length;
+  const pillsHtml = batch.routes
+    .map((r) => {
+      const isActive = state.activeRun?.runId === r.runId;
+      const dotCls = r.authRedirectDetected ? "expired" : r.critical > 0 ? "crit" : r.warning > 0 ? "warn" : "";
+      const countText = r.authRedirectDetected ? "auth" : String(r.total);
+      return `<button type="button" class="route-pill ${isActive ? "active" : ""}" data-batch-run="${escapeHtml(r.runId)}" title="${escapeHtml(r.url)}">
+        <span class="route-dot ${dotCls}"></span>
+        <span class="route-pill-label mono">${escapeHtml(r.routeLabel || r.routePath)}</span>
+        <span class="route-count mono">${escapeHtml(countText)}</span>
+      </button>`;
+    })
+    .join("");
+
+  strip.innerHTML = `
+    <span class="batch-meta mono">${escapeHtml(t("batchSummary")(cleanCount, batch.routes.length))}</span>
+    <div class="batch-routes">${pillsHtml}</div>
+    <button type="button" class="btn btn-subtle" id="btnRescanBatch" ${state.scanning ? "disabled" : ""}>${t("rescanBatch")}</button>
+  `;
+
+  strip.querySelectorAll("[data-batch-run]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectRun(btn.dataset.batchRun, { keepBatch: true });
+    });
+  });
+
+  $("btnRescanBatch").addEventListener("click", async () => {
+    if (state.scanning || !state.activeBatch) return;
+    state.scanning = true;
+    render();
+    try {
+      const nextBatch = await transport.triggerBatchAudit({
+        baseUrl: state.activeBatch.baseUrl,
+        routes: state.activeBatch.routes.map((r) => ({ path: r.url, label: r.routeLabel })),
+        authProfile: state.selectedAuthProfile,
+      });
+      state.activeBatch = nextBatch;
+      state.runs = await transport.listRuns(40);
+      const firstId = nextBatch.routes[0]?.runId;
+      if (firstId) await selectRun(firstId, { keepBatch: true });
+      showToast(
+        t("rescanBatchDone")(
+          nextBatch.summary.cleanRoutes,
+          nextBatch.summary.totalRoutes,
+          (nextBatch.durationMs / 1000).toFixed(1),
+        ),
+      );
+    } catch (err) {
+      showToast(`Batch scan failed: ${err.message}`);
+    } finally {
+      state.scanning = false;
+      render();
+    }
+  });
+}
+
+function renderAuthBanner() {
+  const banner = $("authBanner");
+  const run = state.activeRun;
+  if (!run || !run.authRedirectDetected) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  const cmd = `sightline auth ${run.url}`;
+  banner.innerHTML = `
+    <div><strong>${escapeHtml(t("authExpiredTitle"))}</strong> · ${escapeHtml(t("authExpiredDesc")(run.finalUrl || "/login"))}</div>
+    <code>${escapeHtml(cmd)}</code>
+  `;
+}
+
 function renderLocalPorts() {
   const strip = $("portsStrip");
   if (!state.localPorts.length) {
@@ -433,13 +551,15 @@ function buildOverlayElements(vp, findings) {
 function renderViewportCard(vp, findings, isFocus) {
   const vpFindings = findings.filter((f) => f.viewport === vp.id);
   const pill =
-    vp.status === "single-theme"
-      ? `<span class="pill muted">${t("singleTheme")}</span>`
-      : vp.criticalCount > 0
-        ? `<span class="pill crit">${t("issues")(vp.findingCount)}</span>`
-        : vp.warningCount > 0
-          ? `<span class="pill warn">${t("issues")(vp.findingCount)}</span>`
-          : `<span class="pill clean">${t("clean")}</span>`;
+    vp.status === "auth-expired"
+      ? `<span class="pill warn">${t("authExpired")}</span>`
+      : vp.status === "single-theme"
+        ? `<span class="pill muted">${t("singleTheme")}</span>`
+        : vp.criticalCount > 0
+          ? `<span class="pill crit">${t("issues")(vp.findingCount)}</span>`
+          : vp.warningCount > 0
+            ? `<span class="pill warn">${t("issues")(vp.findingCount)}</span>`
+            : `<span class="pill clean">${t("clean")}</span>`;
 
   const darkChip =
     vp.darkActivation && vp.darkActivation !== "media" && vp.darkActivation !== "single-theme"
@@ -848,7 +968,8 @@ function renderInspector() {
     return;
   }
 
-  meta.textContent = `${formatRunLabel(run)} · ${(run.durationMs / 1000).toFixed(2)}s`;
+  const authBadge = run.authProfile ? `<span class="auth-badge mono">auth:${escapeHtml(run.authProfile)}</span>` : "";
+  meta.innerHTML = `${escapeHtml(formatRunLabel(run))} · ${(run.durationMs / 1000).toFixed(2)}s${authBadge}`;
   $("btnCopyAll").disabled = run.findings.length === 0;
 
   const sevChips = [
@@ -894,6 +1015,10 @@ function renderInspector() {
   });
 
   const items = filteredFindings();
+  if (run.authRedirectDetected) {
+    listEl.innerHTML = `<div class="clean-panel" style="border-color:var(--amber-line);background:var(--amber-dim);color:#f9d589"><strong>${escapeHtml(t("authExpiredTitle"))}</strong><span>${escapeHtml(t("authExpiredDesc")(run.finalUrl || "/login"))}</span><code class="mono" style="margin-top:6px;background:rgba(0,0,0,0.38);color:#fff6e0;padding:4px 8px;border-radius:5px;font-size:11px;word-break:break-all">sightline auth ${escapeHtml(run.url)}</code></div>`;
+    return;
+  }
   if (items.length === 0) {
     listEl.innerHTML = `<div class="clean-panel"><strong>${t("cleanTitle")}</strong><span>${t("cleanDesc")}</span></div>`;
     return;
@@ -999,7 +1124,10 @@ function renderRunSelector() {
 
 function render() {
   syncStaticText();
+  renderAuthSelector();
   renderLocalPorts();
+  renderBatchStrip();
+  renderAuthBanner();
   renderRunSelector();
   document.querySelectorAll("[data-mode]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mode === state.mode);
@@ -1014,28 +1142,44 @@ function render() {
   renderInspector();
 }
 
-async function selectRun(runId) {
+async function selectRun(runId, opts = {}) {
   const run = await transport.getRun(runId);
   state.activeRun = run;
   state.filterViewport = "all";
   state.selectedFindingId = run.findings[0]?.id || null;
   $("urlInput").value = run.url;
+  if (!opts.keepBatch) {
+    if (run.batchId) {
+      if (state.activeBatch?.batchId !== run.batchId) {
+        state.activeBatch = await transport.getBatch(run.batchId).catch(() => null);
+      }
+    } else {
+      state.activeBatch = null;
+    }
+  }
   render();
 }
 
 async function boot() {
   const qs = new URLSearchParams(window.location.search);
+  const initialBatchId = qs.get("batch");
   const initialRunId = qs.get("run");
   const beforeId = qs.get("before");
   const afterId = qs.get("after");
 
   try {
-    const [runs, ports] = await Promise.all([
-      transport.listRuns(20),
+    const [runs, ports, authProfiles] = await Promise.all([
+      transport.listRuns(40),
       transport.listLocalPorts().catch(() => []),
+      transport.listAuthProfiles().catch(() => []),
     ]);
     state.runs = runs;
     state.localPorts = ports;
+    state.authProfiles = authProfiles;
+
+    if (initialBatchId) {
+      state.activeBatch = await transport.getBatch(initialBatchId).catch(() => null);
+    }
 
     if (beforeId && afterId) {
       state.compareBeforeId = beforeId;
@@ -1045,7 +1189,9 @@ async function boot() {
       state.mode = "compare";
       await ensureCompareLoaded();
     } else if (initialRunId) {
-      await selectRun(initialRunId);
+      await selectRun(initialRunId, { keepBatch: Boolean(state.activeBatch) });
+    } else if (state.activeBatch?.routes?.length) {
+      await selectRun(state.activeBatch.routes[0].runId, { keepBatch: true });
     } else if (state.runs.length > 0) {
       await selectRun(state.runs[0].runId);
     }
@@ -1055,6 +1201,10 @@ async function boot() {
   render();
 }
 
+$("authSelect").addEventListener("change", (e) => {
+  state.selectedAuthProfile = e.target.value;
+});
+
 $("scanForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const url = $("urlInput").value.trim();
@@ -1063,11 +1213,26 @@ $("scanForm").addEventListener("submit", async (e) => {
   render();
   try {
     const steps = state.activeRun && state.activeRun.url === url ? state.activeRun.steps : [];
-    const newRun = await transport.triggerAudit({ url, steps });
+    const newRun = await transport.triggerAudit({
+      url,
+      steps,
+      authProfile: state.selectedAuthProfile,
+    });
     const prevRunId = state.activeRun?.runId;
-    state.runs = await transport.listRuns(20);
+    state.runs = await transport.listRuns(40);
     state.activeRun = newRun;
     state.selectedFindingId = newRun.findings[0]?.id || null;
+    // 若在 Batch 视图下点击单页 Rescan，保持磁盘 BatchRun 不可变，仅在内存中原地更新当前路由胶囊
+    if (state.activeBatch) {
+      const slot = state.activeBatch.routes.find((r) => r.runId === prevRunId || r.url === newRun.url);
+      if (slot) {
+        slot.runId = newRun.runId;
+        slot.total = newRun.summary.total;
+        slot.critical = newRun.summary.critical;
+        slot.warning = newRun.summary.warning;
+        slot.authRedirectDetected = Boolean(newRun.authRedirectDetected);
+      }
+    }
     if (prevRunId && prevRunId !== newRun.runId) {
       state.compareBeforeId = prevRunId;
       state.compareAfterId = newRun.runId;

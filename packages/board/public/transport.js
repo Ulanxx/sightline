@@ -39,12 +39,19 @@ export function createHttpTransport() {
       const data = await request("/api/ports");
       return data.ports || [];
     },
-    async listRuns(limit = 20) {
+    async listAuthProfiles() {
+      const data = await request("/api/auth");
+      return data.profiles || [];
+    },
+    async listRuns(limit = 40) {
       const data = await request(`/api/runs?limit=${limit}`);
       return data.runs || [];
     },
     async getRun(runId) {
       return request(`/api/runs/${encodeURIComponent(runId)}`);
+    },
+    async getBatch(batchId) {
+      return request(`/api/batches/${encodeURIComponent(batchId)}`);
     },
     async compareRuns(beforeRunId, afterRunId) {
       const qs = new URLSearchParams({ before: beforeRunId, after: afterRunId });
@@ -60,6 +67,13 @@ export function createHttpTransport() {
     },
     async triggerAudit(payload) {
       return request("/api/runs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    },
+    async triggerBatchAudit(payload) {
+      return request("/api/batches", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
